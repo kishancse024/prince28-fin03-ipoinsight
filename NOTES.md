@@ -381,3 +381,77 @@ The llm_calls usage tracking initially failed because the database schema and SQ
 ### One thing that went wrong today, and how I fixed it
 
 The worker encountered `asyncpg.InterfaceError: connection is closed` while inserting a document after lengthy PDF parsing and LLM calls. I changed the processing flow to commit and release database connections before long-running parsing and external LLM operations. I restarted the worker, and all 10 canonical ingestion items eventually completed successfully.
+
+## D11 · Chunking: two strategies
+
+<!-- chunks:start -->
+| | fixed | structure |
+|---|---|---|
+| Documents | 5 | 5 |
+| Chunks | 3,384 | 4,427 |
+| Parents (bigger context) | 0 | 1,000 |
+| Tokens in all chunks | 1,337,587 | 1,158,816 |
+| Smallest | 52 | 1 |
+| 10% are below | 391 | 39 |
+| Median | 398 | 258 |
+| 90% are below | 399 | 397 |
+| Largest | 400 | 9,538 |
+| Tiny (under 20 tokens) | 0 | 190 |
+| Over the limit | 0 | 357 |
+| Exact duplicates | 46 | 114 |
+| Document with most chunks | PROSPECTUS (50%) | PROSPECTUS (55%) |
+| of kind `list` | 0 | 170 |
+| of kind `table` | 0 | 773 |
+| of kind `text` | 3,384 | 3,484 |
+
+Chunk limit: 400 tokens. Histogram (tokens: chunks):
+
+```
+fixed
+       0-49                                0
+      50-99                                2
+    100-199                                1
+    200-299                                1
+    300-399 ############################## 3304
+    400-599 #                              76
+    600-999                                0
+      1000+                                0
+structure
+       0-49 #############                  644
+      50-99 #########                      440
+    100-199 ##############                 707
+    200-299 ###############                759
+    300-399 ############################## 1507
+    400-599 ####                           215
+    600-999 ##                             106
+      1000+ #                              49
+```
+<!-- chunks:end -->
+
+
+### D11 · My decision
+
+Spot checks (5 per strategy, seed 11).
+
+| # | Strategy | Document, page | Tokens | Makes sense alone? | Problem |
+|---|---|---|---:|---|---|
+| 1 | structure | PROSPECTUS, p.288 | 30 | No | Cut financial table; only numbers remain |
+| 2 | structure | DRHP, p.297 | 276 | Yes | Complete explanation of expected credit losses |
+| 3 | structure | DRHP, p.298 | 389 | Yes | Gratuity explanation ends mid-sentence |
+| 4 | structure | DRHP, p.336 | 385 | No | Financial table is cut and incomplete |
+| 5 | structure | DRHP, p.438 | 92 | Yes | Complete bid submission timing table |
+| 6 | fixed | DRHP, p.2 | 398 | No | Promotional text and table of contents are mixed |
+| 7 | fixed | DRHP, p.2 | 398 | No | Duplicate of the previous chunk |
+| 8 | fixed | DRHP, p.2 | 396 | No | Table of contents and offer programme are mixed |
+| 9 | fixed | DRHP, p.94 | 391 | No | Starts in the middle of a table row |
+| 10 | fixed | DRHP, p.444 | 399 | No | Starts mid-sentence and lacks context |
+
+- The chunk that holds the answer to my question 1 ("What is a DRHP and how is it different from an RHP?"): structure chunk not identified (page not recorded), fixed chunk not identified. Which one would I rather show the model? Cannot determine from the recorded samples.
+
+- I chose the **structure** strategy because it preserves headings and separates tables and lists. In my spot checks, 3 out of 5 structure chunks made sense alone, compared with 0 out of 5 fixed chunks.
+
+- Chunk size: **400 tokens**, because it provides a manageable amount of context while keeping chunks within the intended size limit.
+
+### One thing that went wrong today, and how I fixed it
+
+One problem I faced was that structure-based chunking produced very small chunks and some chunks exceeding the 400-token limit. I identified this through chunk statistics and spot checks, which also revealed incomplete tables. I used these results to evaluate chunk quality and identify areas that needed improvement.

@@ -24,8 +24,8 @@ logger = logging.getLogger("ipoinsight.llm")
 # US dollars per 1 million tokens (input, output). List prices read on 22 Nov 2026:
 # check the providers' pricing pages and update this table when they change.
 PRICES_USD = {
-    "gemini-3.8-flash": (0.75, 3.75),
     "gemini-3.5-flash-lite": (0.30, 2.50),
+    "gemini-3.8-flash": (0.75, 3.75),
     "openai/gpt-oss-20b": (0.075, 0.30),
     "openai/gpt-oss-120b": (0.15, 0.60),
 }

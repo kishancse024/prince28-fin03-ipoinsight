@@ -1,4 +1,4 @@
-"""One job = one document: get the file, parse it, extract its record, store everything.
+"""One job = one document: get the file, parse it, extract its record, cut it into chunks.
 
 A job can run twice (the worker died, or a retry). That is safe, because every step first
 checks what is already in the database: a document is identified by its content hash.
@@ -17,7 +17,9 @@ from arq import Retry
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ipoinsight.db.chunks import ChunkRepository
 from ipoinsight.db.models import Document, IngestItem
+from ipoinsight.ingest.chunk import chunk_pages
 from ipoinsight.ingest.fetch import RETRYABLE, HostGate, Robots, Source, fetch_one
 from ipoinsight.ingest.parse import ParseError, parse_file
 from ipoinsight.ingest.store import document_id, save_document, save_failure
@@ -110,56 +112,49 @@ async def get_file(
 async def process(ctx: dict, session: AsyncSession, item: IngestItem) -> tuple[str, int]:
     """Do the work for one item. Returns (status, pages). Raises to ask for a retry."""
     record = dict(item.record)
-
     with tempfile.TemporaryDirectory() as folder:
         path = await get_file(record, Path(folder), ctx["http"])
-        record["sha256"] = await asyncio.to_thread(sha256_of, path)
+        record["sha256"] = await asyncio.to_thread(sha256_of, path)  # what we really have
         doc_id = document_id(record["sha256"])
-
         document = await session.scalar(select(Document).where(Document.external_id == doc_id))
-        await session.commit()
-
-        status = "skipped"
-
+        status = "skipped"  # until this run adds something new
         if document is None:
             try:
                 parsed = await asyncio.to_thread(parse_file, path)
             except ParseError as error:
                 await save_failure(session, record, error)
                 raise Permanent(f"parse: {error.reason}") from error
-
             await save_document(session, record, parsed)
-
             document = await session.scalar(select(Document).where(Document.external_id == doc_id))
-            await session.commit()
             status = "done"
-
     pages = int(document.metadata_.get("pages", 0))
-    task = ctx.get("extract")
+    task = ctx.get("extract")  # None when there is no extract prompt or no model key
     note = document.metadata_.get("extract") or {}
-
+    chunks, problem = ChunkRepository(session), ""
     if task and (note.get("prompt") != task["version"] or "error" in note):
         await ctx["pace"].wait()
-
         text = await document_text(session, document, task["chars"])
-        await session.commit()
-
         result = await extract(
-            ctx["gateway"],
-            task["schema"],
-            task["prompt"],
-            task["version"],
-            document.title,
-            text,
+            ctx["gateway"], task["schema"], task["prompt"], task["version"], document.title, text
         )
-
         await save(session, document, result, task["version"])
-
-        if result.record is None:
-            raise Permanent(f"extract: {result.errors[-1][:200]}")
-
+        if result.record is None:  # no record, but the text is still worth searching: go on
+            problem = f"extract: {result.errors[-1][:200]}"
+        else:
+            await chunks.refresh_metadata(document)  # chunks carry a copy of the record
         status = "done"
-
+    settings = ctx["settings"]
+    if not await chunks.exists(document.id, settings.chunk_strategy):
+        pieces = chunk_pages(
+            await chunks.pages(document.id),
+            settings.chunk_strategy,
+            settings.chunk_tokens,
+            settings.chunk_overlap,
+        )
+        await chunks.replace(document, settings.chunk_strategy, pieces)
+        status = "done"
+    if problem:
+        raise Permanent(problem)
     return status, pages
 
 
