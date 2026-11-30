@@ -381,3 +381,43 @@ The llm_calls usage tracking initially failed because the database schema and SQ
 ### One thing that went wrong today, and how I fixed it
 
 The worker encountered `asyncpg.InterfaceError: connection is closed` while inserting a document after lengthy PDF parsing and LLM calls. I changed the processing flow to commit and release database connections before long-running parsing and external LLM operations. I restarted the worker, and all 10 canonical ingestion items eventually completed successfully.
+
+# D10 · Queue and worker
+
+- First run: 10 documents queued, finished in 1,794 s. Done 10, skipped 0, failed 0.
+- Pace: 179.4 s per document (INGEST_RPM = 12.0, INGEST_CONCURRENCY = 1).
+
+### Kill test
+
+- Queued: 20. At the kill: queued 14, running 5, done 1, failed 0.
+- After the new worker: done 19 + skipped 1 + failed 0 = 20.
+- Documents in the database: 20, different IDs: 20.
+- The interrupted items came back after 60 seconds. Why that long: The worker uses a retry/recovery interval before picking up interrupted jobs.
+- Why nothing was doubled: The system checks existing document IDs before inserting, so restarting the worker does not create duplicate documents.
+
+### Dead-letter list
+
+| Stage (parse / extract / download / gave up) | Items | What I did |
+|---|---:|---|
+| Parse | 0 | No permanent parser failures |
+| Extract | 0 | Verified extraction results |
+| Download | 0 | No confirmed permanent download failures |
+| Gave up | 5 | Investigated worker timeouts and retry behaviour |
+
+### Live ingestion
+
+- IPOInsight on Render: 0 of 5 documents done, 5 failed. The reasons: Worker jobs timed out after approximately 600 seconds, retried 3 times, and eventually reached the maximum retry limit.
+- A request without the token gets status 401.
+
+### Week 2 against Monday's estimate
+
+- `docs/CAPACITY.md` said: 3,360 pages, 3,379,917 tokens.
+- `docs/INGEST_REPORT.md` says: 3,362 pages, 3,604,387 tokens.
+- The difference: 2 additional pages and 224,470 additional tokens. The actual extracted document content contained slightly more text/tokens than the initial capacity estimate.
+
+### One thing that went wrong today, and how I fixed it
+
+The Render worker timed out after approximately 600 seconds, causing jobs to fail even after three attempts. I investigated the worker execution and retry mechanism and worked on separating long-running ingestion work from the API request process so that background jobs could execute independently without blocking the web service.
+
+## Answer key
+| # | Question | Document title | Page number | Target Reference Section | |---|---|---|---|---| | 1 | What is a DRHP and how is it different from an RHP? | not in my corpus | not in my corpus | SEBI (ICDR) Regulations, 2018 (Reg 2(1) / Chapter II) &amp; DRHP/RHP Cover Page | | 2 | How much of [Company X]'s IPO is an offer for sale? | not in my corpus | not in my corpus | DRHP / RHP of [Company X], Cover Page / Section III: "The Issue" | | 3 | What are the top 5 risk factors listed by [Company X]? | not in my corpus | not in my corpus | DRHP / RHP of [Company X], Section III: "Risk Factors" | | 4 | I am choosing between two IPOs opening next week. Compare their use of proceeds, revenue growth, debt and promoter holding after the issue, with page citations. | not in my corpus | not in my corpus | DRHPs / RHPs of both companies: "Objects of the Offer", "Financial Information", "Capital Structure" | | 5 | Compare the ICDR rules for mainboard IPO anchor investors and retail allocation. | not in my corpus | not in my corpus | SEBI (ICDR) Regulations, 2018: Regulation 6, Regulation 32, &amp; Schedule XIII | | 6 | Will this IPO list at a premium? | not in my corpus | not in my corpus | None (Unanswerable: reply "I don't know") | | 7 | Has the company been making profits consistently over the last three financial years? | not in my corpus | not in my corpus | DRHP / RHP of [Company X], Section VI: "Financial Information" | | 8 | Does the company have any ongoing legal cases or major pending litigations? | not in my corpus | not in my corpus | DRHP / RHP of [Company X], Section IX: "Outstanding Litigation" | | 9 | Is the company planning to use the IPO money to repay existing loans or expand its business? | not in my corpus | not in my corpus | DRHP / RHP of [Company X], Section III: "Objects of the Offer" | | 10 | Are there any related-party transactions that investors should be aware of? | not in my corpus | not in my corpus | DRHP / RHP of [Company X], Section VI: "Notes to Financial Statements" |
