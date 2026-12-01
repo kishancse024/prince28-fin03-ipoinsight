@@ -37,3 +37,20 @@ Assumptions: 4 characters per token, 400-token chunks, 768-dimension embeddings 
 2. Do the vectors and text fit in my free Postgres? Yes, Estimated vector storage is 133 MB plus 72 MB for text (~205 MB combined before indexes/overhead)
 3. Which number above am I least sure about, and how will I measure it better? The 1,006 tokens/page (and 15.09 M full-corpus token) estimate because it uses a 4-character-per-token rule of thumb and samples only 5 pages per PDF; I will measure it better on Day 8 using a real tokenizer across more pages/documents.
 4. What changes if the corpus grows 10 times? Tokens (~150.9 M), chunks (~433,810), one-time embedding cost (~$26 / ~Rs 2,470), raw files (~3.5 GB), vector storage (~1.33 GB), and Postgres text (~720 MB) all scale roughly 10x—pushing storage past typical free-tier Postgres limits and making batching/index tuning more important
+
+## Vectors (Day 12)
+
+<!-- vectors:start -->
+Measured today: 3,384 chunks from 996 pages = 3.4 chunks per page, 1,337,587 tokens.
+
+| | Today | Full target (15,000 pages) |
+|---|---|---|
+| Chunks | 3,384 | 50,964 |
+| Vectors at 768 numbers | 10.4 MB | 156.6 MB |
+| The same at 3072 numbers | 41.6 MB | 626.2 MB |
+| The same at 256 numbers | 3.5 MB | 52.2 MB |
+| Embedding everything once, list price | Rs 19.06 | Rs 287.06 |
+
+Rule: memory = chunks x numbers per vector x 4 bytes. Allow the same again for the index.
+For 1,000,000 chunks at 768 numbers: 3.1 GB of vectors.
+<!-- vectors:end -->

@@ -1,0 +1,10 @@
+{"q": "What is a DRHP and how is it different from an RHP?", "expect": [{"doc": "SEBI (ICDR) Regulations, 2018", "page": 1}]}
+{"q": "How much of [Company X]'s IPO is an offer for sale?", "expect": [{"doc": "DRHP / RHP of [Company X]", "page": 1}]}
+{"q": "What are the top 5 risk factors listed by [Company X]?", "expect": [{"doc": "DRHP / RHP of [Company X]", "page": 1}]}
+{"q": "I am choosing between two IPOs opening next week. Compare their use of proceeds, revenue growth, debt and promoter holding after the issue, with page citations.", "expect": [{"doc": "DRHPs / RHPs of both companies", "page": 1}]}
+{"q": "Compare the ICDR rules for mainboard IPO anchor investors and retail allocation.", "expect": [{"doc": "SEBI (ICDR) Regulations, 2018", "page": 1}]}
+{"q": "Will this IPO list at a premium?", "expect": []}
+{"q": "Has the company been making profits consistently over the last three financial years?", "expect": [{"doc": "DRHP / RHP of [Company X]", "page": 1}]}
+{"q": "Does the company have any ongoing legal cases or major pending litigations?", "expect": [{"doc": "DRHP / RHP of [Company X]", "page": 1}]}
+{"q": "Is the company planning to use the IPO money to repay existing loans or expand its business?", "expect": [{"doc": "DRHP / RHP of [Company X]", "page": 1}]}
+{"q": "Are there any related-party transactions that investors should be aware of?", "expect": [{"doc": "DRHP / RHP of [Company X]", "page": 1}]}

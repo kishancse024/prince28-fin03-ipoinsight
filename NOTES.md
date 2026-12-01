@@ -348,39 +348,45 @@ The p95 latency is approximately 3.48x above the target.
 
 The llm_calls usage tracking initially failed because the database schema and SQLAlchemy model were out of sync. I added the missing database migration and verified that the expected columns existed. The /v1/usage endpoint subsequently returned HTTP 200 with usage statistics.
 
+# D10 · Queue and worker
 
-### D10 · Queue and worker
-
-- First run: **7 documents queued**, finished in **1,794 s**. Done **7**, skipped **0**, failed **0**.
-- Pace: **256.3 s per document** (INGEST_RPM = **10**, INGEST_CONCURRENCY = **1**).
+- First run: 10 documents queued, finished in 1,794 s. Done 10, skipped 0, failed 0.
+- Pace: 179.4 s per document (INGEST_RPM = 12.0, INGEST_CONCURRENCY = 1).
 
 ### Kill test
 
-- Queued: 20. At the kill: queued **15**, running **1**, done **4**, failed **0**.
-- After the new worker: done **20** + skipped **0** + failed **0** = **20**.
-- Documents in the database: **20**, different IDs: **20** (must be equal).
-- The interrupted items came back after **120 s**. Why that long: ARQ retained delayed retry jobs, so the restarted worker waited for their scheduled retry times.
-- Why nothing was doubled (one sentence, in my own words): Stable job IDs prevented duplicate active jobs, and document content hashes prevented the same document from being stored twice.
+- Queued: 20. At the kill: queued 14, running 5, done 1, failed 0.
+- After the new worker: done 19 + skipped 1 + failed 0 = 20.
+- Documents in the database: 20, different IDs: 20.
+- The interrupted items came back after 60 seconds. Why that long: The worker uses a retry/recovery interval before picking up interrupted jobs.
+- Why nothing was doubled: The system checks existing document IDs before inserting, so restarting the worker does not create duplicate documents.
 
 ### Dead-letter list
 
 | Stage (parse / extract / download / gave up) | Items | What I did |
-|---|---|---|
-| None | 0 | No items remained in the dead-letter list; all ingestion jobs completed successfully. |
+|---|---:|---|
+| Parse | 0 | No permanent parser failures |
+| Extract | 0 | Verified extraction results |
+| Download | 0 | No confirmed permanent download failures |
+| Gave up | 5 | Investigated worker timeouts and retry behaviour |
 
 ### Live ingestion
 
-- IPOInsight on Render: **5 of 5 documents done, 0 failed.** The reasons: All five documents were processed successfully without permanent ingestion errors.
-- A request without the token gets status **401**.
+- IPOInsight on Render: 0 of 5 documents done, 5 failed. The reasons: Worker jobs timed out after approximately 600 seconds, retried 3 times, and eventually reached the maximum retry limit.
+- A request without the token gets status 401.
 
 ### Week 2 against Monday's estimate
 
-- docs/CAPACITY.md said: **3,360 pages, 3,379,917 tokens**. docs/INGEST_REPORT.md says: **3,362 pages, 3,604,387 tokens**.
-- The difference: **2 additional pages and 224,470 additional tokens (6.64%)**. The actual corpus contained more extracted text than the original estimate because the initial estimate used a limited sample and the 4-characters-per-token approximation.
+- `docs/CAPACITY.md` said: 3,360 pages, 3,379,917 tokens.
+- `docs/INGEST_REPORT.md` says: 3,362 pages, 3,604,387 tokens.
+- The difference: 2 additional pages and 224,470 additional tokens. The actual extracted document content contained slightly more text/tokens than the initial capacity estimate.
 
 ### One thing that went wrong today, and how I fixed it
 
-The worker encountered `asyncpg.InterfaceError: connection is closed` while inserting a document after lengthy PDF parsing and LLM calls. I changed the processing flow to commit and release database connections before long-running parsing and external LLM operations. I restarted the worker, and all 10 canonical ingestion items eventually completed successfully.
+The Render worker timed out after approximately 600 seconds, causing jobs to fail even after three attempts. I investigated the worker execution and retry mechanism and worked on separating long-running ingestion work from the API request process so that background jobs could execute independently without blocking the web service.
+
+## Answer key
+| # | Question | Document title | Page number | Target Reference Section | |---|---|---|---|---| | 1 | What is a DRHP and how is it different from an RHP? | not in my corpus | not in my corpus | SEBI (ICDR) Regulations, 2018 (Reg 2(1) / Chapter II) &amp; DRHP/RHP Cover Page | | 2 | How much of [Company X]'s IPO is an offer for sale? | not in my corpus | not in my corpus | DRHP / RHP of [Company X], Cover Page / Section III: "The Issue" | | 3 | What are the top 5 risk factors listed by [Company X]? | not in my corpus | not in my corpus | DRHP / RHP of [Company X], Section III: "Risk Factors" | | 4 | I am choosing between two IPOs opening next week. Compare their use of proceeds, revenue growth, debt and promoter holding after the issue, with page citations. | not in my corpus | not in my corpus | DRHPs / RHPs of both companies: "Objects of the Offer", "Financial Information", "Capital Structure" | | 5 | Compare the ICDR rules for mainboard IPO anchor investors and retail allocation. | not in my corpus | not in my corpus | SEBI (ICDR) Regulations, 2018: Regulation 6, Regulation 32, &amp; Schedule XIII | | 6 | Will this IPO list at a premium? | not in my corpus | not in my corpus | None (Unanswerable: reply "I don't know") | | 7 | Has the company been making profits consistently over the last three financial years? | not in my corpus | not in my corpus | DRHP / RHP of [Company X], Section VI: "Financial Information" | | 8 | Does the company have any ongoing legal cases or major pending litigations? | not in my corpus | not in my corpus | DRHP / RHP of [Company X], Section IX: "Outstanding Litigation" | | 9 | Is the company planning to use the IPO money to repay existing loans or expand its business? | not in my corpus | not in my corpus | DRHP / RHP of [Company X], Section III: "Objects of the Offer" | | 10 | Are there any related-party transactions that investors should be aware of? | not in my corpus | not in my corpus | DRHP / RHP of [Company X], Section VI: "Notes to Financial Statements" |
 
 ## D11 · Chunking: two strategies
 
@@ -455,42 +461,188 @@ Spot checks (5 per strategy, seed 11).
 ### One thing that went wrong today, and how I fixed it
 
 One problem I faced was that structure-based chunking produced very small chunks and some chunks exceeding the 400-token limit. I identified this through chunk statistics and spot checks, which also revealed incomplete tables. I used these results to evaluate chunk quality and identify areas that needed improvement.
-# D10 · Queue and worker
 
-- First run: 10 documents queued, finished in 1,794 s. Done 10, skipped 0, failed 0.
-- Pace: 179.4 s per document (INGEST_RPM = 12.0, INGEST_CONCURRENCY = 1).
+## D12
 
-### Kill test
+First run of uv run python scripts/embed_corpus.py
+embedded=3338 tokens=1385029 requests=209 seconds=3128 new_vectors_mb=10.26
+ Second run:
+ embedded=0 tokens=0 requests=0 seconds=3 new_vectors_mb=0
 
-- Queued: 20. At the kill: queued 14, running 5, done 1, failed 0.
-- After the new worker: done 19 + skipped 1 + failed 0 = 20.
-- Documents in the database: 20, different IDs: 20.
-- The interrupted items came back after 60 seconds. Why that long: The worker uses a retry/recovery interval before picking up interrupted jobs.
-- Why nothing was doubled: The system checks existing document IDs before inserting, so restarting the worker does not create duplicate documents.
+Q1. What is a DRHP and how is it different from an RHP?
+  gemini-embedding-001 @ 768
+    0.678  DRAFT RED HERRING PROSPECTUS p.9  Herring<br>Prospectus or DRHP|This draft red herring prospectus dated
+    0.667  IN THE NATURE OF DRAFT ABRIDGE p.1  DRHP.|<br> <br> <br>The Offer is being made pursuant to Regulation 6(1
+    0.664  DRAFT RED HERRING PROSPECTUS p.496  fee, exclusively for the purpose of this Offer. 17. Copies of annual r
+    0.663  DRAFT RED HERRING PROSPECTUS p.426  Draft Red Herring Prospectus does not constitute offer to sell or an i
+    0.658  DRAFT RED HERRING PROSPECTUS p.81  respect of obtaining grading for the Offer. ### Debenture Trustees As
+  gemini-embedding-2 @ 768
+    0.785  DRAFT RED HERRING PROSPECTUS p.9  Herring<br>Prospectus or DRHP|This draft red herring prospectus dated
+    0.763  DRAFT RED HERRING PROSPECTUS p.12  institutional buyer, as defined under Regulation 2(1)(ss) of the SEBI
+    0.754  IN THE NATURE OF DRAFT ABRIDGE p.1  DRHP.|<br> <br> <br>The Offer is being made pursuant to Regulation 6(1
+    0.745  DRAFT RED HERRING PROSPECTUS p.2  For the purposes of the Offer, the Designated Stock Exchange shall be
+    0.740  DRAFT RED HERRING PROSPECTUS p.12  three working days before the Bid/ Offer<br>Opening Date and will beco
 
-### Dead-letter list
+Q2. How much of [Company X]'s IPO is an offer for sale?
+  gemini-embedding-001 @ 768
+    0.766  DRAFT RED HERRING PROSPECTUS p.1  OF OFFER TO PUBLIC, PROMOTERS/SELLING SHAREHOLDERS**|**DETAILS OF OFFE
+    0.744  DRAFT RED HERRING PROSPECTUS p.1  to share reservation among<br>Qualified Institutional Buyers, Non-Inst
+    0.743  DRAFT RED HERRING PROSPECTUS p.441  Shares for cash at a price of ₹ [●] per Equity Share (including a prem
+    0.734  PROSPECTUS p.1  EQUITY**|**DETAILS OF THE SELLING SHAREHOLDER, OFFER FOR SALE AND WEIG
+    0.729  PROSPECTUS p.1  TO PUBLIC**|**DETAILS OF THE OFFER TO PUBLIC**|**DETAILS OF THE OFFER
+  gemini-embedding-2 @ 768
+    0.782  DRAFT RED HERRING PROSPECTUS p.441  Shares for cash at a price of ₹ [●] per Equity Share (including a prem
+    0.768  DRAFT RED HERRING PROSPECTUS p.24  page 222. ### Offer Size |Offer|[●] Equity Shares, aggregating up to ₹
+    0.751  PROSPECTUS p.21  of 142,194,700^ Equity Shares of face value of ₹ 10 each aggregating t
+    0.749  DRAFT RED HERRING PROSPECTUS p.2  AND NATIONAL STOCK EXCHANGE OF INDIA LIMITED (“NSE”, AND TOGETHER WITH
+    0.749  DRAFT RED HERRING PROSPECTUS p.2  AND NATIONAL STOCK EXCHANGE OF INDIA LIMITED (“NSE”, AND TOGETHER WITH
 
-| Stage (parse / extract / download / gave up) | Items | What I did |
-|---|---:|---|
-| Parse | 0 | No permanent parser failures |
-| Extract | 0 | Verified extraction results |
-| Download | 0 | No confirmed permanent download failures |
-| Gave up | 5 | Investigated worker timeouts and retry behaviour |
+Q3. What are the top 5 risk factors listed by [Company X]?
+  gemini-embedding-001 @ 768
+    0.706  DRAFT RED HERRING PROSPECTUS p.33  on their reputation may also have an effect on our business. According
+    0.697  DRAFT RED HERRING PROSPECTUS p.38  from process innovation and R&D, through the stages of process develop
+    0.696  DRAFT RED HERRING PROSPECTUS p.55  or earnings estimates by research publications, and changes in economi
+    0.691  DRAFT RED HERRING PROSPECTUS p.54  of our Company, together with cash in hand, bank accounts and receivab
+    0.690  IN THE NATURE OF DRAFT ABRIDGE p.11  expenses for the last three Fiscals 2026, 2025 and 2024 respectively,
+  gemini-embedding-2 @ 768
+    0.737  DRAFT RED HERRING PROSPECTUS p.22  we operate, the monetary and fiscal policies of India, inflation, defl
+    0.728  DRAFT RED HERRING PROSPECTUS p.55  or earnings estimates by research publications, and changes in economi
+    0.718  PROSPECTUS p.357  and service network and brand recognition that is comparable to, or mo
+    0.716  IN THE NATURE OF DRAFT ABRIDGE p.11  of our domestic revenue for the three Fiscals 2026, 2025 and 2024 resp
+    0.716  IN THE NATURE OF DRAFT ABRIDGE p.11  expenses for the last three Fiscals 2026, 2025 and 2024 respectively,
 
-### Live ingestion
+Q4. I am choosing between two IPOs opening next week. Compare their use of proceeds, revenue growth, debt and promoter holding after the issue, with page citations.
+  gemini-embedding-001 @ 768
+    0.701  DRAFT RED HERRING PROSPECTUS p.97  the respective lenders on agreed terms and conditions, presence of one
+    0.697  PROSPECTUS p.396  Name**|**Issue**<br>**Size**<br>**(₹ million)**|**Issue**<br>**price (
+    0.695  PROSPECTUS p.393  on**<br>**listing date**<br>**(in ₹)**||**closing benchmark]-**|**clos
+    0.690  DRAFT RED HERRING PROSPECTUS p.98  25.25|125.25|161.31|161.31|161.31| |Revenue from Operations|Revenue fr
+    0.687  DRAFT RED HERRING PROSPECTUS p.94  |---|---|---|---|---|---|---|---|---| |**S. No.**|**Particulars**|**To
+  gemini-embedding-2 @ 768
+    0.753  DRAFT RED HERRING PROSPECTUS p.98  25.25|125.25|161.31|161.31|161.31| |Revenue from Operations|Revenue fr
+    0.751  IN THE NATURE OF DRAFT ABRIDGE p.6  Facility of our Company towards the following:**||| |i.<br>|Capacity e
+    0.749  DRAFT RED HERRING PROSPECTUS p.1  OF OFFER TO PUBLIC, PROMOTERS/SELLING SHAREHOLDERS**|**DETAILS OF OFFE
+    0.744  PROSPECTUS p.3  Prospectus shall be filed with the RoC<br>in accordance with Section 2
+    0.741  DRAFT RED HERRING PROSPECTUS p.94  and (2)**|[●]|[●]|[●]|[●]|[●]|[●]|[●]|[●]|[●]| aggregate amount to be
 
-- IPOInsight on Render: 0 of 5 documents done, 5 failed. The reasons: Worker jobs timed out after approximately 600 seconds, retried 3 times, and eventually reached the maximum retry limit.
-- A request without the token gets status 401.
+Q5. Compare the ICDR rules for mainboard IPO anchor investors and retail allocation.
+  gemini-embedding-001 @ 768
+    0.752  DRAFT RED HERRING PROSPECTUS p.2  to Anchor Investors (“**Anchor Investor Allocation Price**”), in accor
+    0.733  DRAFT RED HERRING PROSPECTUS p.453  Application Forms will be made available for the Anchor Investor Porti
+    0.732  DRAFT RED HERRING PROSPECTUS p.442  Bidders|Col9|Col10|Retail Individual Bidders|Col12| |---|---|---|---|-
+    0.731  PROSPECTUS p.413  was made in terms of Rule 19(2)(b) of the SCRR read with Regulation 31
+    0.728  DRAFT RED HERRING PROSPECTUS p.2  Regulation 6 (1) of the SEBI<br>ICDR Regulations, wherein not more tha
+  gemini-embedding-2 @ 768
+    0.774  DRAFT RED HERRING PROSPECTUS p.454  15 Anchor Investors for allocation up to ₹ 2,500 million, and an addit
+    0.772  PROSPECTUS p.3  Regulations (the “**Anchor Investor Portion**”), of which one-third wa
+    0.771  DRAFT RED HERRING PROSPECTUS p.2  (“**Anchor Investor Portion**”), out of which one-third shall be reser
+    0.769  DRAFT RED HERRING PROSPECTUS p.453  Application Forms will be made available for the Anchor Investor Porti
+    0.768  DRAFT RED HERRING PROSPECTUS p.2  to Anchor Investors (“**Anchor Investor Allocation Price**”), in accor
 
-### Week 2 against Monday's estimate
+Q6. Will this IPO list at a premium?
+  gemini-embedding-001 @ 768
+    0.698  PROSPECTUS p.396  Name**|**Issue**<br>**Size**<br>**(₹ million)**|**Issue**<br>**price (
+    0.688  PROSPECTUS p.394  Private Limited |Sr.|Issue Name|Issue<br>Size (₹<br>million)|Issue Pri
+    0.684  DRAFT RED HERRING PROSPECTUS p.430  on 180th**|**premium as on 180th**| ||**Total**<br>**no. of**<br>**IPO
+    0.682  PROSPECTUS p.393  on**<br>**listing date**<br>**(in ₹)**||**closing benchmark]-**|**clos
+    0.679  PROSPECTUS p.395  raised|No. of IPOs trading at discount –|Col5|Col6|No. of IPOs trading
+  gemini-embedding-2 @ 768
+    0.750  PROSPECTUS p.396  Name**|**Issue**<br>**Size**<br>**(₹ million)**|**Issue**<br>**price (
+    0.746  DRAFT RED HERRING PROSPECTUS p.430  **listing**|**listing**| |1.<br>|Tamilnad<br>Mercantile<br>Bank Limite
+    0.742  PROSPECTUS p.393  on**<br>**listing date**<br>**(in ₹)**||**closing benchmark]-**|**clos
+    0.735  PROSPECTUS p.396  [-3.3%] (28.1%), [+9.5%] (33.8%), [+13.8%] |S.<br>No.|Issue Name|Issue
+    0.734  DRAFT RED HERRING PROSPECTUS p.441  Shares for cash at a price of ₹ [●] per Equity Share (including a prem
 
-- `docs/CAPACITY.md` said: 3,360 pages, 3,379,917 tokens.
-- `docs/INGEST_REPORT.md` says: 3,362 pages, 3,604,387 tokens.
-- The difference: 2 additional pages and 224,470 additional tokens. The actual extracted document content contained slightly more text/tokens than the initial capacity estimate.
+Q7. Has the company been making profits consistently over the last three financial years?
+  gemini-embedding-001 @ 768
+    0.721  PROSPECTUS p.130  (Consolidated)_**|**_Financial metrics (Consolidated)_**|**_Financial
+    0.716  DRAFT RED HERRING PROSPECTUS p.178  2020, our EBITDA on a restated basis was ₹401.50 million, ₹302.82 mill
+    0.709  DRAFT RED HERRING PROSPECTUS p.70  of materials consumed|1,523.50|1,523.50|1,523.50|1,052.30|1,052.30|1,0
+    0.708  DRAFT RED HERRING PROSPECTUS p.174  (2)|EBITDA margin (2)|EBITDA margin (2)|23.30%|23.30%|23.30%|22.40%|22
+    0.708  DRAFT RED HERRING PROSPECTUS p.97  Capital|Equity Capital|Equity Capital|0.50|0.50|0.50|0.50|0.50|0.50|0.
+  gemini-embedding-2 @ 768
+    0.779  DRAFT RED HERRING PROSPECTUS p.178  2020, our EBITDA on a restated basis was ₹401.50 million, ₹302.82 mill
+    0.766  PROSPECTUS p.382  has net tangible assets of at least ₹30.00 million, calculated on a re
+    0.765  DRAFT RED HERRING PROSPECTUS p.234  2020**|**31, 2020**| |**Revenue**||||||||||| |Revenue from operations|
+    0.760  DRAFT RED HERRING PROSPECTUS p.69  current liabilities|4.13|4.13|4.13|9.74|9.74|9.74|2.60|2.60|2.60| |Pro
+    0.757  DRAFT RED HERRING PROSPECTUS p.381  after tax (A)|280.10|205.80|159.93| |Total equity (B)|764.41|483.16|27
+
+Q8. Does the company have any ongoing legal cases or major pending litigations?
+  gemini-embedding-001 @ 768
+    0.770  DRAFT RED HERRING PROSPECTUS p.44  ries|<br>Subsidiaries|<br>Subsidiaries|<br>Subsidiaries|<br>Subsidiari
+    0.759  DRAFT RED HERRING PROSPECTUS p.44  renew such approvals in the time frames prescribed under law or as may
+    0.758  PROSPECTUS p.52  “– Our success depends on our and HMC’s ability to identify market tre
+    0.752  PROSPECTUS p.373  the matter is currently pending. (c) Material civil litigation against
+    0.747  DRAFT RED HERRING PROSPECTUS p.44  tribunals and authorities. In the event of adverse rulings in these pr
+  gemini-embedding-2 @ 768
+    0.774  PROSPECTUS p.373  the matter is currently pending. (c) Material civil litigation against
+    0.771  DRAFT RED HERRING PROSPECTUS p.44  ries|<br>Subsidiaries|<br>Subsidiaries|<br>Subsidiaries|<br>Subsidiari
+    0.765  DRAFT RED HERRING PROSPECTUS p.415  material in accordance with the Materiality Policy. ii. ### Outstandin
+    0.764  DRAFT RED HERRING PROSPECTUS p.44  tribunals and authorities. In the event of adverse rulings in these pr
+    0.763  PROSPECTUS p.53  on page 368. Involvement in such proceedings could divert our manageme
+
+Q9. Is the company planning to use the IPO money to repay existing loans or expand its business?
+  gemini-embedding-001 @ 768
+    0.749  DRAFT RED HERRING PROSPECTUS p.93  towards funding the following objects: 1. Repayment/ prepayment, in fu
+    0.738  DRAFT RED HERRING PROSPECTUS p.96  facilities availed, if any), in part or full, would not exceed ₹500.00
+    0.709  DRAFT RED HERRING PROSPECTUS p.95  explore a range of options including utilising our internal accruals,
+    0.704  DRAFT RED HERRING PROSPECTUS p.94  |---|---|---|---|---|---|---|---|---| |**S. No.**|**Particulars**|**To
+    0.703  DRAFT RED HERRING PROSPECTUS p.94  part, of certain borrowings availed by<br>our Company and its Subsidia
+  gemini-embedding-2 @ 768
+    0.804  DRAFT RED HERRING PROSPECTUS p.93  towards funding the following objects: 1. Repayment/ prepayment, in fu
+    0.785  DRAFT RED HERRING PROSPECTUS p.96  facilities availed, if any), in part or full, would not exceed ₹500.00
+    0.776  DRAFT RED HERRING PROSPECTUS p.95  means towards at least 75% of the stated means of finance, excluding t
+    0.773  DRAFT RED HERRING PROSPECTUS p.25  size will be reduced to the extent of the quantum of such Pre-IPO Plac
+    0.770  DRAFT RED HERRING PROSPECTUS p.93  respective portion of the proceeds of the Offer for Sale after deducti
+
+Q10. Are there any related-party transactions that investors should be aware of?
+  gemini-embedding-001 @ 768
+    0.721  PROSPECTUS p.29  ended**|**Year ended**|**Year ended**|**Year ended**|**Year ended**|**
+    0.712  DRAFT RED HERRING PROSPECTUS p.405  of our related party transactions, see “Related Party Transactions” on
+    0.712  PROSPECTUS p.53  parties including, among others, for purchases of goods and services;
+    0.697  PROSPECTUS p.54  713,023.25**|** 614,366.42**|** 479,660.48**|** 479,660.48**|** 479,66
+    0.694  DRAFT RED HERRING PROSPECTUS p.28  Technologies (India) Private Limited|Fine Technologies (India) Private
+  gemini-embedding-2 @ 768
+    0.772  PROSPECTUS p.53  parties including, among others, for purchases of goods and services;
+    0.763  PROSPECTUS p.54  713,023.25**|** 614,366.42**|** 479,660.48**|** 479,660.48**|** 479,66
+    0.759  PROSPECTUS p.29  ended**|**Year ended**|**Year ended**|**Year ended**|**Year ended**|**
+    0.748  DRAFT RED HERRING PROSPECTUS p.260  1-2years|Between 1-2years|Between 1-2years|0.11|0.11|0.11|0.05|0.05|0.
+    0.742  DRAFT RED HERRING PROSPECTUS p.207  Shares held|Col6| |---|---|---|---|---|---| |Hardeep Singh|Hardeep Sin
+
+| Model @ size | Hit@5 | MRR | Vectors | MB | ms per question | Best score: answerable (median) | unanswerable (max) |
+|---|---|---|---|---|---|---|---|
+| gemini-embedding-001 @ 768 | 0% | 0.00 | 3,384 | 10.4 | 196 | 0.72 | 0.70 |
+| gemini-embedding-2 @ 768 | 0% | 0.00 | 3,384 | 10.4 | 169 | 0.77 | 0.75 |
+
+Rank of the first right chunk for every question (- = not in the top 20):
+
+| # | Question | gemini-embedding-001 @ 768 | gemini-embedding-2 @ 768 |
+|---|---|---|---|
+| 1 | What is a DRHP and how is it different from an RHP? | - | - |
+| 2 | How much of [Company X]'s IPO is an offer for sale? | - | - |
+| 3 | What are the top 5 risk factors listed by [Company X]? | - | - |
+| 4 | I am choosing between two IPOs opening next week. Compare their use of | - | - |
+| 5 | Compare the ICDR rules for mainboard IPO anchor investors and retail a | - | - |
+| 6 | Has the company been making profits consistently over the last three f | - | - |
+| 7 | Does the company have any ongoing legal cases or major pending litigat | - | - |
+| 8 | Is the company planning to use the IPO money to repay existing loans o | - | - |
+| 9 | Are there any related-party transactions that investors should be awar | - | - |
+
+
+
+### D12 · Embeddings
+
+- First full run: 3338 chunk texts, 209 requests, ~53 min. Second run: embedded=0 requests=0 (the cache hit).
+- I chose **Gemini Embedding 2 @ 768 dimensions** because it produced higher similarity scores and was faster (169 ms against 196 ms per question). However, both models achieved 0% Hit@5, so neither demonstrated successful retrieval against the current evaluation set.
+- A question both models got wrong: **"What is a DRHP and how is it different from an RHP?"** Both retrieved chunks mentioning DRHP, but neither retrieved the expected answer within the top 20. The likely issue is that the retrieved chunks contain the DRHP definition without clearly explaining the difference between DRHP and RHP. The question may also need more targeted retrieval or better chunking.
+- Best score of my unanswerable question 6: **0.70 (Gemini Embedding 001) and 0.75 (Gemini Embedding 2)**. Lowest best score of an answerable one: **0.66 (Gemini Embedding 001) and 0.74 (Gemini Embedding 2)**.
+
+
+Model chosen: gemini-embedding-001 @ 768
+
+Reason: Both models achieved 0% Hit@5 on my evaluation questions, so neither showed better retrieval accuracy. Since it was a tie, I kept gemini-embedding-001 @ 768 as the tie-break choice instead of switching to a model without proven improvement. No change to EMBED_MODEL or EMBED_DIMS was required.
+
 
 ### One thing that went wrong today, and how I fixed it
 
-The Render worker timed out after approximately 600 seconds, causing jobs to fail even after three attempts. I investigated the worker execution and retry mechanism and worked on separating long-running ingestion work from the API request process so that background jobs could execute independently without blocking the web service.
-
-## Answer key
-| # | Question | Document title | Page number | Target Reference Section | |---|---|---|---|---| | 1 | What is a DRHP and how is it different from an RHP? | not in my corpus | not in my corpus | SEBI (ICDR) Regulations, 2018 (Reg 2(1) / Chapter II) &amp; DRHP/RHP Cover Page | | 2 | How much of [Company X]'s IPO is an offer for sale? | not in my corpus | not in my corpus | DRHP / RHP of [Company X], Cover Page / Section III: "The Issue" | | 3 | What are the top 5 risk factors listed by [Company X]? | not in my corpus | not in my corpus | DRHP / RHP of [Company X], Section III: "Risk Factors" | | 4 | I am choosing between two IPOs opening next week. Compare their use of proceeds, revenue growth, debt and promoter holding after the issue, with page citations. | not in my corpus | not in my corpus | DRHPs / RHPs of both companies: "Objects of the Offer", "Financial Information", "Capital Structure" | | 5 | Compare the ICDR rules for mainboard IPO anchor investors and retail allocation. | not in my corpus | not in my corpus | SEBI (ICDR) Regulations, 2018: Regulation 6, Regulation 32, &amp; Schedule XIII | | 6 | Will this IPO list at a premium? | not in my corpus | not in my corpus | None (Unanswerable: reply "I don't know") | | 7 | Has the company been making profits consistently over the last three financial years? | not in my corpus | not in my corpus | DRHP / RHP of [Company X], Section VI: "Financial Information" | | 8 | Does the company have any ongoing legal cases or major pending litigations? | not in my corpus | not in my corpus | DRHP / RHP of [Company X], Section IX: "Outstanding Litigation" | | 9 | Is the company planning to use the IPO money to repay existing loans or expand its business? | not in my corpus | not in my corpus | DRHP / RHP of [Company X], Section III: "Objects of the Offer" | | 10 | Are there any related-party transactions that investors should be aware of? | not in my corpus | not in my corpus | DRHP / RHP of [Company X], Section VI: "Notes to Financial Statements" |
+Gemini Embedding 2 returned HTTP 429 because I exceeded the free-tier token-per-minute quota and nearly exhausted the daily request quota. I checked the Gemini usage dashboard, identified the limit, and planned to reduce embedding batch size and token throughput while preserving the existing embedding cache.
